@@ -71,10 +71,14 @@ if (-not $appId) { $appId = az ad app create --display-name $appName --query app
 $sp = az ad sp list --filter "appId eq '$appId'" --query '[0].id' -o tsv
 if (-not $sp) { $sp = az ad sp create --id $appId --query id -o tsv }
 
+# GitHub's OIDC subject includes the owner and repository ids (owner@id/repo@id), so a deleted and re-created
+# repository with the same name cannot reuse this trust.
+$repoInfo = gh api "repos/$Repo" | ConvertFrom-Json
+$subjectRepo = "$($repoInfo.owner.login)@$($repoInfo.owner.id)/$($repoInfo.name)@$($repoInfo.id)"
 $existing = az ad app federated-credential list --id $appId --query '[].name' -o tsv
 foreach ($cred in @(
-        @{ name = 'main'; subject = "repo:${Repo}:ref:refs/heads/main" },
-        @{ name = 'production'; subject = "repo:${Repo}:environment:production" })) {
+        @{ name = 'main-ids'; subject = "repo:${subjectRepo}:ref:refs/heads/main" },
+        @{ name = 'production-ids'; subject = "repo:${subjectRepo}:environment:production" })) {
     if ($existing -notcontains $cred.name) {
         $body = @{ name = $cred.name; issuer = 'https://token.actions.githubusercontent.com'; subject = $cred.subject;
                    audiences = @('api://AzureADTokenExchange') } | ConvertTo-Json -Compress
