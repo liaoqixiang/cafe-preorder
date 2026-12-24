@@ -72,8 +72,11 @@ builder.Services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database", tag
 
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
 {
-    // Behind the Azure Container Apps / nginx proxy, the client address arrives in X-Forwarded-For.
+    // Behind nginx, the client address arrives in a forwarded header. On Azure, nginx writes the address it
+    // trusts into X-Client-IP, because by then X-Forwarded-For also lists the proxies in between, and the rate
+    // limiter must partition by the real client, not by the proxy.
     o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    o.ForwardedForHeaderName = config["ForwardedHeaders:ForHeaderName"] ?? "X-Forwarded-For";
     o.KnownIPNetworks.Clear();
     o.KnownProxies.Clear();
     o.ForwardLimit = 1;

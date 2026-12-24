@@ -1,0 +1,145 @@
+name: CI/CD
+
+# Every pull request and every push to main runs the full test suite (AC-27).
+# A push to main that passes everything is built into images and deployed to Azure Container Apps.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  api:
+    name: API tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build --configuration Release
+      # Testcontainers starts a real PostgreSQL in the runner's Docker.
+      - run: dotnet test --configuration Release --no-build --logger "trx;LogFileName=api.trx" --results-directory TestResults
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-test-results
+          path: TestResults
+
+  web:
+    name: Web type check, unit tests, build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  e2e:
+    name: Docker Compose smoke and end-to-end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Throwaway configuration for this run
+        run: |
+          {
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
+            echo "SEED_STAFF_PASSWORD=$(openssl rand -hex 12)"
+            echo "ORDERS_PER_MINUTE=1000"
+          } > .env
+      # AC-26: one command starts the database, API and web app with seeded shops.
+      - run: docker compose up --detach --build --wait --wait-timeout 300
+      - name: Smoke test through the web container
+        run: |
+          curl --fail --silent http://localhost:8080/readyz
+          curl --fail --silent http://localhost:8080/api/shops/demo/menu | grep -q '"priceCents"'
+          curl --fail --silent http://localhost:8080/ | grep -qi '<div id="root"'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: npm run e2e
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: web/playwright-report
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --no-color --tail 300
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # AC-28: fails the build if any commit in history contains something that looks like a secret.
+      - name: gitleaks
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 detect --source /repo --redact --verbose
+
+  deploy:
+    name: Build images and deploy to Azure
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [api, web, e2e, secrets]
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.WEB_URL }}
+    permissions:
+      contents: read
+      id-token: write # OIDC: GitHub proves who it is to Azure; no Azure password is stored here.
+    env:
+      API_IMAGE: ${{ vars.ACR_LOGIN_SERVER }}/cafe-preorder-api:${{ github.sha }}
+      WEB_IMAGE: ${{ vars.ACR_LOGIN_SERVER }}/cafe-preorder-web:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - run: az acr login --name ${{ vars.ACR_NAME }}
+      - name: Build and push images
+        run: |
+          docker build -f api/Dockerfile -t "$API_IMAGE" .
+          docker build -t "$WEB_IMAGE" web
+          docker push "$API_IMAGE"
+          docker push "$WEB_IMAGE"
+      - name: Deploy API, then web
+        run: |
+          az containerapp update -g ${{ vars.AZURE_RESOURCE_GROUP }} -n ${{ vars.API_APP_NAME }} --image "$API_IMAGE" -o none
+          az containerapp update -g ${{ vars.AZURE_RESOURCE_GROUP }} -n ${{ vars.WEB_APP_NAME }} --image "$WEB_IMAGE" -o none
+      - name: Smoke test the live site
+        run: |
+          # Both apps scale to zero, so the first request may wait for a cold start.
+          for i in $(seq 1 30); do
+            if curl --fail --silent --max-time 20 "${{ vars.WEB_URL }}/readyz"; then break; fi
+            echo "not ready yet ($i)"; sleep 10
+          done
+          curl --fail --silent --max-time 20 "${{ vars.WEB_URL }}/readyz"
+          curl --fail --silent --max-time 20 "${{ vars.WEB_URL }}/api/shops/demo/menu" | grep -q '"priceCents"'
