@@ -1,0 +1,93 @@
+# API_UPSTREAM is a scheme, host and optional port with no path or trailing slash, e.g. http://api:8080.
+# Rendered by the nginx image's envsubst step; only ${API_UPSTREAM} is substituted (NGINX_ENVSUBST_FILTER),
+# so nginx's own $variables below are left alone.
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# Behind another TLS-terminating ingress (Azure Container Apps), keep the scheme the browser used.
+map $http_x_forwarded_proto $forwarded_proto {
+    default $http_x_forwarded_proto;
+    ''      $scheme;
+}
+
+# Temp paths the unprivileged nginx user can write to.
+client_body_temp_path /tmp/client_temp;
+proxy_temp_path       /tmp/proxy_temp;
+fastcgi_temp_path     /tmp/fastcgi_temp;
+uwsgi_temp_path       /tmp/uwsgi_temp;
+scgi_temp_path        /tmp/scgi_temp;
+
+server {
+    listen 8080;
+
+    # The client address. On Azure the ingress appends the address it saw to X-Forwarded-For, so the last
+    # entry is the real client and anything before it may be forged. Non-recursive real_ip takes that last
+    # entry. It is passed on as X-Client-IP, which the API's rate limiter partitions by.
+    set_real_ip_from 0.0.0.0/0;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive off;
+    server_name _;
+    root /usr/share/nginx/html;
+    server_tokens off;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws://$http_host wss://$http_host; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+
+    # Shared settings for everything sent to the API. Host is the upstream's own name, which an
+    # https Azure Container Apps ingress needs; SNI is sent for the same reason.
+    proxy_set_header Host $proxy_host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Client-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_ssl_server_name on;
+    proxy_http_version 1.1;
+
+    location /api/ {
+        proxy_pass ${API_UPSTREAM};
+        proxy_set_header Connection "";
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    }
+
+    location /hubs/ {
+        proxy_pass ${API_UPSTREAM};
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+    }
+
+    location = /healthz {
+        proxy_pass ${API_UPSTREAM};
+    }
+
+    location = /readyz {
+        proxy_pass ${API_UPSTREAM};
+    }
+
+    # Hashed build assets can be cached for a long time.
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files $uri =404;
+    }
+
+    # Single-page app: any other path is the app shell.
+    location / {
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws://$http_host wss://$http_host; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+        try_files $uri /index.html;
+    }
+}

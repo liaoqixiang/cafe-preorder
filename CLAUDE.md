@@ -4,9 +4,10 @@ Order-ahead and pickup for independent cafes. Multi-tenant. The full
 specification, with numbered acceptance criteria, is in `docs/SPEC.md`. Read
 it before changing anything.
 
-Status: specification only. Nothing is scaffolded yet. Start with milestone 1.
+Status: milestones 1 to 6 are done (see the README status table). Infrastructure is in `infra/`, the pipeline in
+`.github/workflows/ci-cd.yml`.
 
-## Layout (to be created in milestone 1)
+## Layout
 
 ```
 api/                 ASP.NET Core Web API, EF Core, SignalR hub, outbox dispatcher
@@ -15,10 +16,11 @@ web/                 React + TypeScript (strict) + Vite
 web/e2e/             Playwright end-to-end and accessibility tests
 docs/SPEC.md         acceptance criteria (the source of truth)
 docs/decisions/      one short note per design decision
+infra/               Bicep for Azure Container Apps + PostgreSQL, and the one-time deploy script
 .claude/agents/      backend-engineer, frontend-engineer
 ```
 
-## Commands (intended; confirm each one works when you add it, then keep this list true)
+## Commands (each one checked; keep this list true)
 
 ```
 docker compose up                         # database, API, web, seeded demo shop
