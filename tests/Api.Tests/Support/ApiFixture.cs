@@ -58,6 +58,8 @@ public sealed class ApiFactory(string connectionString, IDictionary<string, stri
         builder.UseSetting("ConnectionStrings:Default", connectionString);
         builder.UseSetting("Outbox:Enabled", "false"); // Tests run the dispatcher by hand.
         builder.UseSetting("RateLimiting:OrdersPerMinute", "100000");
+        builder.UseSetting("RateLimiting:LoginsPerMinute", "100000");
+        builder.UseSetting("Auth:AllowInsecureCookie", "true"); // the test server is plain HTTP
         builder.UseSetting("Seed:Demo", "false");
         builder.UseSetting("Database:MigrateOnStartup", "false");
         foreach (var (key, value) in settings ?? new Dictionary<string, string?>())

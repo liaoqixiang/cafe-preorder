@@ -6,7 +6,7 @@ and one person's request being retried after a dropped connection.
 
 ## Behaviour
 
-- An order has 1 or more lines, each with a quantity from 1 to 20, for available items of the same shop.
+- An order has 1 to 30 lines, each with a quantity from 1 to 20, for available items of the same shop.
 - An item appears on one line only. Two lines for the same item are `422 validation_failed`; the client sends one line with the combined quantity.
 - The total is computed on the server from current prices. The unit price is stored on each line.
 - The slot's place is taken in the same statement that checks it is free, so a slot is never oversold. A full slot answers `409 slot_full`; a slot that started or is inside the lead time answers `409 slot_closed`.
@@ -19,7 +19,7 @@ and one person's request being retried after a dropped connection.
 
 | ID | Criterion | Test |
 |---|---|---|
-| AC-06 | An order needs at least one line, quantities from 1 to 20, and items that belong to the shop and are available. Otherwise `422 validation_failed` or `409 item_unavailable`. | `Order_RejectsInvalidLines` |
+| AC-06 | An order needs 1 to 30 lines, quantities from 1 to 20, and items that belong to the shop and are available. Otherwise `422 validation_failed` or `409 item_unavailable`. | `Order_RejectsInvalidLines` |
 | AC-07 | The total is computed on the server from current prices. A total sent by the client is ignored. | `Order_TotalIsComputedServerSide` |
 | AC-08 | With one place left in a slot, 20 simultaneous orders produce exactly one `201` and nineteen `409 slot_full`. The slot is never oversold. | `Order_ConcurrentRequestsNeverOversellSlot` |
 | AC-09 | Repeating a request with the same `Idempotency-Key` and the same body returns the original response and creates one order. | `Order_RepeatWithSameKeyCreatesOneOrder` |

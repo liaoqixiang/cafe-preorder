@@ -26,6 +26,8 @@ services:
       Seed__E2E: "true"
       Seed__StaffPassword: ${SEED_STAFF_PASSWORD:?set SEED_STAFF_PASSWORD in .env}
       RateLimiting__OrdersPerMinute: ${ORDERS_PER_MINUTE:-10}
+      # Local runs are plain HTTP, so the staff cookie cannot be Secure here. Never set this in Azure.
+      Auth__AllowInsecureCookie: "true"
     depends_on:
       db:
         condition: service_healthy
@@ -36,7 +38,7 @@ services:
       timeout: 3s
       retries: 40
     ports:
-      - "5080:8080"
+      - "127.0.0.1:5080:8080" # this machine only; everything else goes through nginx
 
   web:
     build:

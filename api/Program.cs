@@ -39,9 +39,13 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     {
         o.Cookie.Name = "cafe_staff";
         o.Cookie.HttpOnly = true;
-        // Strict: the cookie is never sent on a cross-site request, which is the CSRF defence for this API.
+        // Strict: the cookie is never sent on a cross-site request. Not enough on its own on a shared hosting
+        // domain, so SameOriginMiddleware also checks Origin.
         o.Cookie.SameSite = SameSiteMode.Strict;
-        o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        // Always Secure, whatever the API sees: behind nginx it is reached over plain HTTP inside Azure, and a
+        // policy that follows the request would depend on a forwarded header. Local HTTP opts out explicitly.
+        o.Cookie.SecurePolicy = config.GetValue("Auth:AllowInsecureCookie", false)
+            ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
         o.ExpireTimeSpan = TimeSpan.FromHours(12);
         o.SlidingExpiration = true;
         // An API answers 401, it does not redirect to a login page.
@@ -60,11 +64,19 @@ builder.Services.AddRateLimiter(o =>
             Window = TimeSpan.FromMinutes(1),
             QueueLimit = 0,
         }));
+    o.AddPolicy(Endpoints.LoginRateLimit, http => RateLimitPartition.GetFixedWindowLimiter(
+        http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = config.GetValue("RateLimiting:LoginsPerMinute", 10),
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+        }));
     o.OnRejected = async (ctx, ct) =>
     {
         var retryAfter = ctx.Lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : TimeSpan.FromMinutes(1);
         ctx.HttpContext.Response.Headers.RetryAfter = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString();
-        await WriteProblem(ctx.HttpContext, 429, ErrorCodes.RateLimited, "Too many orders from this address. Try again shortly.");
+        await WriteProblem(ctx.HttpContext, 429, ErrorCodes.RateLimited, "Too many requests from this address. Try again shortly.");
     };
 });
 
@@ -86,6 +98,7 @@ var app = builder.Build();
 
 app.UseForwardedHeaders();
 app.UseMiddleware<CorrelationIdMiddleware>();
+app.UseMiddleware<SameOriginMiddleware>();
 app.UseExceptionHandler(errorApp => errorApp.Run(async http =>
 {
     var error = http.Features.Get<IExceptionHandlerFeature>()?.Error;

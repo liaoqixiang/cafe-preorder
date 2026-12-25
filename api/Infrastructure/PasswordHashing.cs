@@ -14,6 +14,12 @@ public static class PasswordHashing
         return $"pbkdf2${Iterations}${Convert.ToBase64String(salt)}${Convert.ToBase64String(hash)}";
     }
 
+    /// <summary>
+    /// A real hash of a random password nobody knows. Checking against it when the shop or email does not exist
+    /// makes a failed login take as long as a wrong password, so timing does not reveal which staff emails exist.
+    /// </summary>
+    public static readonly string Dummy = Hash(Convert.ToBase64String(RandomNumberGenerator.GetBytes(24)));
+
     public static bool Verify(string password, string stored)
     {
         var parts = stored.Split('$');

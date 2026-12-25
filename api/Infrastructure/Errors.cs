@@ -18,11 +18,13 @@ public static class ErrorCodes
     public const string InvalidCredentials = "invalid_credentials";
     public const string MethodNotAllowed = "method_not_allowed";
     public const string InternalError = "internal_error";
+    public const string CrossOrigin = "cross_origin";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>
     {
         SlotFull, SlotClosed, ItemUnavailable, ValidationFailed, IdempotencyKeyReused, InvalidTransition,
         StaleVersion, RateLimited, NotFound, Unauthorized, InvalidCredentials, MethodNotAllowed, InternalError,
+        CrossOrigin,
     };
 
     /// <summary>The code used when a response has an error status but no code was chosen explicitly.</summary>
