@@ -45,7 +45,8 @@ public sealed class ApiCollection : ICollectionFixture<ApiFixture>
     public const string Name = "api";
 }
 
-public sealed class ApiFactory(string connectionString, IDictionary<string, string?>? settings = null)
+public sealed class ApiFactory(string connectionString, IDictionary<string, string?>? settings = null,
+    Action<IServiceCollection>? services = null)
     : WebApplicationFactory<Program>
 {
     public ManualClock Clock { get; } = new();
@@ -63,10 +64,11 @@ public sealed class ApiFactory(string connectionString, IDictionary<string, stri
             builder.UseSetting(key, value);
 
         builder.ConfigureLogging(l => l.AddProvider(Logs));
-        builder.ConfigureTestServices(services =>
+        builder.ConfigureTestServices(s =>
         {
-            services.RemoveAll<TimeProvider>();
-            services.AddSingleton<TimeProvider>(Clock);
+            s.RemoveAll<TimeProvider>();
+            s.AddSingleton<TimeProvider>(Clock);
+            services?.Invoke(s);
         });
     }
 }

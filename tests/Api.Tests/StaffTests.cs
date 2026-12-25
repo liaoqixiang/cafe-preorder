@@ -33,6 +33,7 @@ public sealed class StaffWorkflowTests(ApiFixture fixture) : ApiTest(fixture)
         foreach (var to in all)
         {
             var order = await OrderInStatus(staff, shop, from);
+            var bookedBefore = await Booked(shop, order.SlotId);
             var response = await staff.ChangeStatusAsync(order.Id, to, order.Version);
             var after = await Factory.WithDbAsync(db => db.Orders.AsNoTracking().SingleAsync(o => o.Id == order.Id), shop.Id);
 
@@ -47,6 +48,7 @@ public sealed class StaffWorkflowTests(ApiFixture fixture) : ApiTest(fixture)
                 await response.AssertProblemAsync(409, "invalid_transition");
                 Assert.Equal(from, after.Status);
                 Assert.Equal(order.Version, after.Version);
+                Assert.Equal(bookedBefore, await Booked(shop, order.SlotId)); // a refused cancel frees no place
             }
         }
     }
@@ -74,11 +76,7 @@ public sealed class StaffWorkflowTests(ApiFixture fixture) : ApiTest(fixture)
         // Genuinely parallel: ten tablets send the same change with the same version. Exactly one wins.
         var race = await Client.PlaceOkAsync(shop);
         var tablets = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Factory.StaffClientAsync(shop)));
-        using var go = new ManualResetEventSlim(false);
-        var tasks = tablets.Select(t => Task.Run(async () => { go.Wait(); return await t.ChangeStatusAsync(race.Id, OrderStatus.Accepted, 1); })).ToList();
-        await Task.Delay(100);
-        go.Set();
-        var results = await Task.WhenAll(tasks);
+        var results = await Together.RunAsync(tablets.Length, i => tablets[i].ChangeStatusAsync(race.Id, OrderStatus.Accepted, 1));
 
         Assert.Single(results, r => r.StatusCode == HttpStatusCode.OK);
         foreach (var r in results.Where(r => r.StatusCode != HttpStatusCode.OK))
@@ -145,6 +143,9 @@ public sealed class StaffWorkflowTests(ApiFixture fixture) : ApiTest(fixture)
         await Assert.ThrowsAnyAsync<Exception>(() => anonymous.StartAsync());
         _ = staffB;
     }
+
+    private Task<int> Booked(TestShop shop, Guid slotId) =>
+        Factory.WithDbAsync(db => db.PickupSlots.Where(s => s.Id == slotId).Select(s => s.Booked).SingleAsync(), shop.Id);
 
     private async Task<StaffOrderDto> OrderInStatus(HttpClient staff, TestShop shop, OrderStatus status)
     {
@@ -221,33 +222,40 @@ public sealed class OutboxTests(ApiFixture fixture) : ApiTest(fixture)
     [Fact]
     public async Task Outbox_WrittenInSameTransaction()
     {
-        var shop = await Factory.CreateShopAsync();
-        var staff = await Factory.StaffClientAsync(shop);
-        var placed = await Client.PlaceOkAsync(shop);
+        // A factory whose database can be made to fail at one chosen statement. One statement per round trip,
+        // so the order UPDATE and the outbox INSERT really are separate commands and only a shared transaction
+        // can undo the first when the second fails.
+        var failing = new FailingCommands();
+        await using var factory = new ApiFactory(Fixture.ConnectionString, services: s =>
+            s.ConfigureDbContext<AppDbContext>(o => o
+                .UseNpgsql(Fixture.ConnectionString, npgsql => npgsql.MaxBatchSize(1))
+                .AddInterceptors(failing)));
+        factory.Clock.SetAuckland(new DateTime(2027, 3, 11, 8, 0, 0));
+        var shop = await factory.CreateShopAsync();
+        var staff = await factory.StaffClientAsync(shop);
+        var placed = await factory.CreateClient().PlaceOkAsync(shop);
         Assert.Equal(HttpStatusCode.OK, (await staff.ChangeStatusAsync(placed.Id, OrderStatus.Accepted, 1)).StatusCode);
 
-        // Rolled back: the change to Ready and its outbox message disappear together.
-        await using (var scope = Factory.Services.CreateAsyncScope())
+        async Task<(OrderStatus Status, int Version, int Messages)> Stored() => await factory.WithDbAsync(async db =>
         {
-            scope.ServiceProvider.GetRequiredService<TenantContext>().Set(shop.Id);
-            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var service = scope.ServiceProvider.GetRequiredService<StaffOrderService>();
-            await using var tx = await db.Database.BeginTransactionAsync();
+            var o = await db.Orders.AsNoTracking().SingleAsync(x => x.Id == placed.Id);
+            return (o.Status, o.Version, await db.OutboxMessages.CountAsync());
+        }, shop.Id);
 
-            var result = await service.ChangeStatusAsync(placed.Id, new ChangeStatusRequest(OrderStatus.Ready, 2), default);
-            Assert.IsAssignableFrom<Microsoft.AspNetCore.Http.HttpResults.Ok<StaffOrderDto>>(result);
-            Assert.Equal(1, await db.OutboxMessages.CountAsync()); // visible inside the transaction
+        // The outbox INSERT fails after the order UPDATE has run: the status change is rolled back with it.
+        failing.FailWhenSqlContains = "INSERT INTO \"OutboxMessages\"";
+        await (await staff.ChangeStatusAsync(placed.Id, OrderStatus.Ready, 2)).AssertProblemAsync(500, "internal_error");
+        Assert.Equal((OrderStatus.Accepted, 2, 0), await Stored());
 
-            await tx.RollbackAsync();
-        }
-        var (status, messages) = await Factory.WithDbAsync(async db =>
-            ((await db.Orders.AsNoTracking().SingleAsync(o => o.Id == placed.Id)).Status, await db.OutboxMessages.CountAsync()), shop.Id);
-        Assert.Equal(OrderStatus.Accepted, status);
-        Assert.Equal(0, messages);
+        // The order UPDATE fails: no outbox message is left behind either, whichever order the writes run in.
+        failing.FailWhenSqlContains = "UPDATE \"Orders\"";
+        await (await staff.ChangeStatusAsync(placed.Id, OrderStatus.Ready, 2)).AssertProblemAsync(500, "internal_error");
+        Assert.Equal((OrderStatus.Accepted, 2, 0), await Stored());
 
         // Committed: exactly one message, for this order, created at the same moment as the status change.
+        failing.FailWhenSqlContains = null;
         Assert.Equal(HttpStatusCode.OK, (await staff.ChangeStatusAsync(placed.Id, OrderStatus.Ready, 2)).StatusCode);
-        var (order, outbox) = await Factory.WithDbAsync(async db =>
+        var (order, outbox) = await factory.WithDbAsync(async db =>
             (await db.Orders.AsNoTracking().SingleAsync(o => o.Id == placed.Id), await db.OutboxMessages.AsNoTracking().ToListAsync()), shop.Id);
         var message = Assert.Single(outbox);
         Assert.Equal(StaffOrderService.OrderReadyMessage, message.Type);
@@ -273,11 +281,16 @@ public sealed class OutboxTests(ApiFixture fixture) : ApiTest(fixture)
         var counts = await Task.WhenAll(DispatchAsync(), DispatchAsync());
         Assert.Equal(1, counts.Sum());
 
-        // Simulate a dispatcher that sent the notification and then died before marking the message processed:
-        // the lease expires and the message is delivered again.
+        // Simulate a dispatcher that claimed the message, sent the notification and then died before marking it
+        // processed: the row keeps the lease that claim set. Nobody may take it while the lease runs; once it has
+        // expired the message is delivered again.
+        var claimedAt = Factory.Clock.GetUtcNow().UtcDateTime;
         await Factory.WithDbAsync(db => db.OutboxMessages.ExecuteUpdateAsync(u => u
             .SetProperty(m => m.ProcessedUtc, (DateTime?)null)
-            .SetProperty(m => m.LockedUntilUtc, (DateTime?)null)), shop.Id);
+            .SetProperty(m => m.LockedUntilUtc, claimedAt + OutboxDispatcher.Lease)), shop.Id);
+        Factory.Clock.Advance(OutboxDispatcher.Lease - TimeSpan.FromSeconds(1));
+        Assert.Equal(0, await DispatchAsync());
+        Factory.Clock.Advance(TimeSpan.FromSeconds(2));
         Assert.Equal(1, await DispatchAsync());
 
         var (sent, message) = await Factory.WithDbAsync(async db =>

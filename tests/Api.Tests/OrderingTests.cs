@@ -77,17 +77,10 @@ public sealed class OrderingTests(ApiFixture fixture) : ApiTest(fixture)
         var slot = (await Client.FirstSlotAsync(shop)).Id;
         for (var i = 0; i < 4; i++) await Client.PlaceOkAsync(shop, slot); // one place left
 
-        // 20 genuinely parallel requests, each its own client and key, released together.
-        using var start = new ManualResetEventSlim(false);
-        var tasks = Enumerable.Range(0, 20).Select(_ => Task.Run(async () =>
-        {
-            var client = Factory.CreateClient();
-            start.Wait();
-            return await client.PlaceOrderAsync(shop, TestData.OrderBody(slot, (shop.Item("Scone"), 1)));
-        })).ToList();
-        await Task.Delay(100);
-        start.Set();
-        var responses = await Task.WhenAll(tasks);
+        // 20 genuinely parallel requests, each its own client and key, released once all 20 are running.
+        var clients = Enumerable.Range(0, 20).Select(_ => Factory.CreateClient()).ToArray();
+        var responses = await Together.RunAsync(20, i =>
+            clients[i].PlaceOrderAsync(shop, TestData.OrderBody(slot, (shop.Item("Scone"), 1))));
 
         Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Created);
         var rejected = responses.Where(r => r.StatusCode != HttpStatusCode.Created).ToList();
@@ -124,6 +117,7 @@ public sealed class OrderingTests(ApiFixture fixture) : ApiTest(fixture)
         var taps = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Factory.CreateClient().PlaceOrderAsync(shop, body, tapKey)));
 
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.False(first.Headers.Contains("Idempotent-Replayed"));
         Assert.Equal(HttpStatusCode.Created, retry.StatusCode);
         Assert.Equal(await first.Content.ReadAsStringAsync(), await retry.Content.ReadAsStringAsync());
         Assert.Equal(first.Headers.Location, retry.Headers.Location);
@@ -137,6 +131,13 @@ public sealed class OrderingTests(ApiFixture fixture) : ApiTest(fixture)
             (await db.Orders.CountAsync(), await db.PickupSlots.Where(s => s.Id == slot).Select(s => s.Booked).SingleAsync()), shop.Id);
         Assert.Equal(2, orders);
         Assert.Equal(2, booked);
+
+        // The key is 8 to 100 characters. Just outside is rejected before anything is stored; the limits themselves work.
+        await (await Client.PlaceOrderAsync(shop, body, new string('k', 7))).AssertProblemAsync(400, "validation_failed");
+        await (await Client.PlaceOrderAsync(shop, body, new string('k', 101))).AssertProblemAsync(400, "validation_failed");
+        Assert.Equal(HttpStatusCode.Created, (await Client.PlaceOrderAsync(shop, body, new string('a', 8))).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await Client.PlaceOrderAsync(shop, body, new string('b', 100))).StatusCode);
+        Assert.Equal(4, await Factory.WithDbAsync(db => db.Orders.CountAsync(), shop.Id));
     }
 
     // AC-10
@@ -179,6 +180,8 @@ public sealed class OrderingTests(ApiFixture fixture) : ApiTest(fixture)
         var json = JsonDocument.Parse(raw).RootElement;
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(placed.Code, json.GetProperty("code").GetString());
+        Assert.Equal(placed.SlotStartUtc, json.GetProperty("slotStartUtc").GetDateTime());
         Assert.Equal("Mere", json.GetProperty("firstName").GetString());
         Assert.Equal("Placed", json.GetProperty("status").GetString());
         Assert.DoesNotContain("555", raw);
@@ -203,11 +206,23 @@ public sealed class RateLimitTests(ApiFixture fixture) : ApiTest(fixture)
         var client = limited.CreateClient();
         var slot = (await client.FirstSlotAsync(shop)).Id;
 
+        // The limit is per client address, which reaches the API in a forwarded header set by the edge proxy.
+        Task<HttpResponseMessage> PlaceFrom(string address)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, $"/api/shops/{shop.Slug}/orders")
+            {
+                Content = JsonContent.Create(TestData.OrderBody(slot, (shop.Item("Scone"), 1))),
+            };
+            request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+            request.Headers.Add("X-Forwarded-For", address);
+            return client.SendAsync(request);
+        }
+
         var statuses = new List<HttpStatusCode>();
         HttpResponseMessage last = null!;
         for (var i = 0; i < 5; i++)
         {
-            last = await client.PlaceOrderAsync(shop, TestData.OrderBody(slot, (shop.Item("Scone"), 1)));
+            last = await PlaceFrom("203.0.113.1");
             statuses.Add(last.StatusCode);
         }
 
@@ -216,6 +231,9 @@ public sealed class RateLimitTests(ApiFixture fixture) : ApiTest(fixture)
         await last.AssertProblemAsync(429, "rate_limited");
         var retryAfter = int.Parse(Assert.Single(last.Headers.GetValues("Retry-After")));
         Assert.InRange(retryAfter, 1, 60);
+
+        // Another customer, at another address, is not held back by the first one.
+        Assert.Equal(HttpStatusCode.Created, (await PlaceFrom("203.0.113.2")).StatusCode);
 
         // Reading the menu is not limited.
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/shops/{shop.Slug}/menu")).StatusCode);

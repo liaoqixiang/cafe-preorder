@@ -7,6 +7,7 @@ and one person's request being retried after a dropped connection.
 ## Behaviour
 
 - An order has 1 or more lines, each with a quantity from 1 to 20, for available items of the same shop.
+- An item appears on one line only. Two lines for the same item are `422 validation_failed`; the client sends one line with the combined quantity.
 - The total is computed on the server from current prices. The unit price is stored on each line.
 - The slot's place is taken in the same statement that checks it is free, so a slot is never oversold. A full slot answers `409 slot_full`; a slot that started or is inside the lead time answers `409 slot_closed`.
 - Every order request carries an `Idempotency-Key`. The key is claimed first in the order's transaction. The same key with the same body returns the original response with `Idempotent-Replayed: true`; with a different body it answers `422 idempotency_key_reused`.
