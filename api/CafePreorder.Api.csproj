@@ -12,6 +12,7 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <PackageReference Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore" Version="10.0.16" />
     <!-- Pinned so the API and the tests resolve the same EF Core build as the Design package. -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
   </ItemGroup>

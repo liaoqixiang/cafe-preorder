@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using CafePreorder.Api.Domain;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace CafePreorder.Api.Data;
@@ -17,7 +18,7 @@ public sealed class TenantContext
     }
 }
 
-public class AppDbContext(DbContextOptions<AppDbContext> options, TenantContext tenant) : DbContext(options)
+public class AppDbContext(DbContextOptions<AppDbContext> options, TenantContext tenant) : DbContext(options), IDataProtectionKeyContext
 {
     /// <summary>Read by every query filter. With no tenant set it is Guid.Empty, which matches no row.</summary>
     public Guid CurrentShopId => tenant.ShopId ?? Guid.Empty;
@@ -30,6 +31,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TenantContext 
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<SentNotification> SentNotifications => Set<SentNotification>();
+
+    /// <summary>The key ring that encrypts staff cookies. Not shop-scoped: one ring for the whole app.</summary>
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {

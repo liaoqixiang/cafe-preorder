@@ -11,6 +11,8 @@ command, and never shipping a secret.
 - `docker compose up` starts the database, API and web app with a seeded demo shop.
 - Every pull request runs the API tests, web unit tests, end-to-end tests and a secret scan, and all must pass to merge into `main`.
 - Configuration comes from the environment. `.env.example` lists every variable with a placeholder.
+- Staff stay signed in across restarts, scale-to-zero, new revisions and replicas: the key ring that encrypts the cookie is kept in PostgreSQL (added after the architecture review, finding M-1).
+- Each API replica uses at most 20 database connections (`Database:MaxPoolSize`), so replicas × pool stays under the server's limit.
 
 ## Acceptance criteria
 
@@ -21,3 +23,4 @@ command, and never shipping a secret.
 | AC-26 | `docker compose up` starts the database, API and web app with a seeded demo shop. | checked by the CI smoke job |
 | AC-27 | CI runs build, API tests, web unit tests and end-to-end tests on every pull request, and all must pass to merge. | the workflow itself |
 | AC-28 | No secret is committed. Configuration comes from the environment, and `.env.example` lists every variable. | secret scan in CI |
+| AC-31 | A staff cookie issued by one API instance is accepted by another on the same database, and the key that encrypts it is stored in the database. | `StaffSession_SurvivesRestartAndReplicas` |
