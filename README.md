@@ -28,7 +28,7 @@ The design reasoning for each is in [`docs/decisions/`](docs/decisions).
 
 | Milestone | State |
 |---|---|
-| Specification and acceptance criteria | Done: [`docs/SPEC.md`](docs/SPEC.md) |
+| Specification and acceptance criteria | Done: [`specs/`](specs), one file per feature |
 | 1. Skeleton, health checks, CI | Done: AC-24 to AC-28 |
 | 2. Tenancy, menu, slots | Done: AC-01 to AC-05 |
 | 3. Ordering | Done: AC-06 to AC-12 |
@@ -113,10 +113,14 @@ setup (resource group, Bicep deployment, OIDC app registration, GitHub variables
 
 ## How the work was organised
 
-The work followed [`docs/SPEC.md`](docs/SPEC.md): 28 numbered acceptance criteria, each naming the test that
-proves it. `CLAUDE.md` holds the working agreement for AI-assisted development: the rules (tenancy, money, time,
-errors, secrets) and the loop (one criterion, its test, the smallest change, the full suite, a review).
-[`.claude/agents/`](.claude/agents) defines a back-end and a front-end engineer that each own one side of the
-codebase and meet at the API contract in the specification. After the code was written, key tests were checked by
-deliberately breaking the code they guard (for example removing the `Booked < Capacity` condition) and confirming
-the test fails.
+This was built with AI-assisted development, set up so that the AI works inside
+rules and every claim is checked.
+
+- **Specs** in [`specs/`](specs): one file per feature, 28 numbered acceptance criteria, each naming the test that
+  proves it, and a shared [API contract](specs/api-contract.md).
+- **Rules** in [`.claude/rules/`](.claude/rules): back end, front end, testing and security, each loaded only for
+  the paths it applies to. [`CLAUDE.md`](CLAUDE.md) holds the overview and the working loop.
+- **Agents** in [`.claude/agents/`](.claude/agents): a back-end and a front-end engineer that each own one side of
+  the codebase and meet at the contract, and three read-only reviewers (security, tests, architecture).
+- **Verification**: key tests were checked by deliberately breaking the code they guard (for example removing the
+  `Booked < Capacity` condition) and confirming the test fails.

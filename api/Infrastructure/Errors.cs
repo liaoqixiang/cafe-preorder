@@ -2,7 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace CafePreorder.Api.Infrastructure;
 
-/// <summary>The machine-readable codes in docs/SPEC.md. Clients branch on these, never on message text.</summary>
+/// <summary>The machine-readable codes in specs/api-contract.md. Clients branch on these, never on message text.</summary>
 public static class ErrorCodes
 {
     public const string SlotFull = "slot_full";
