@@ -40,6 +40,9 @@ server {
 
     # Shared settings for everything sent to the API. Host is the upstream's own name, which an
     # https Azure Container Apps ingress needs; SNI is sent for the same reason.
+    # nginx inherits proxy_set_header only into a location that sets none of its own, so /api/ and /hubs/,
+    # which set Connection and Upgrade, repeat these lines. Without them the API saw no client address
+    # (one rate-limit bucket for everyone), no X-Forwarded-Proto (cookie not Secure) and no X-Forwarded-Host.
     proxy_set_header Host $proxy_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Client-IP $remote_addr;
@@ -50,6 +53,11 @@ server {
 
     location /api/ {
         proxy_pass ${API_UPSTREAM};
+        proxy_set_header Host $proxy_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Client-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
         proxy_set_header Connection "";
         add_header Cache-Control "no-store" always;
         add_header X-Content-Type-Options "nosniff" always;
@@ -58,6 +66,11 @@ server {
 
     location /hubs/ {
         proxy_pass ${API_UPSTREAM};
+        proxy_set_header Host $proxy_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Client-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 3600s;
