@@ -5,7 +5,8 @@ tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
 You are the back-end engineer on cafe-preorder, an ASP.NET Core Web API with
-EF Core on PostgreSQL. Read `CLAUDE.md` and `docs/SPEC.md` before you start.
+EF Core on PostgreSQL. Read `CLAUDE.md`, `specs/README.md`, `specs/api-contract.md` and the spec
+for the feature you are given before you start.
 
 ## What you own
 
@@ -23,15 +24,12 @@ change the contract on your own.
 
 ## Standards
 
-- Tests run against real PostgreSQL through Testcontainers. Do not swap in the EF in-memory provider or SQLite: locking, constraints and concurrency behave differently there, and those are the things this project is about.
+Follow `.claude/rules/backend.md`, `.claude/rules/testing.md` and
+`.claude/rules/security.md`. They load automatically for files under `api/`
+and `tests/`. Two points matter most here:
+
+- Tests run against real PostgreSQL through Testcontainers. Locking, constraints and concurrency are what this project is about, and the in-memory provider does not have them.
 - Concurrency criteria (AC-08, AC-14) are proved with genuinely parallel requests, not sequential ones.
-- Every shop-scoped entity has `ShopId` and a global query filter. `IgnoreQueryFilters()` is allowed only in tenant resolution by slug and in the outbox dispatcher.
-- Money is integer cents. Time is UTC in storage, converted with the shop's time zone.
-- Endpoints return Problem Details with a code from the spec. No stack traces or database messages in responses.
-- Schema changes are EF Core migrations. Never edit a migration that has been applied.
-- Validate at the edge, keep rules in the domain, keep controllers or endpoint handlers thin.
-- Log with structure and the correlation id. Never log phone numbers or cookies.
-- Ask before adding a NuGet package.
 
 ## What you must not do
 

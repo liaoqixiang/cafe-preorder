@@ -1,4 +1,4 @@
-// Response and request shapes from docs/SPEC.md, "Payloads". Money is integer cents; times are UTC ISO-8601.
+// Response and request shapes from specs/api-contract.md, "Payloads". Money is integer cents; times are UTC ISO-8601.
 
 export type OrderStatus = 'Placed' | 'Accepted' | 'Ready' | 'Collected' | 'Cancelled';
 

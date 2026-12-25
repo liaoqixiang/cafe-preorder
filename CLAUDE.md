@@ -1,8 +1,8 @@
 # cafe-preorder
 
-Order-ahead and pickup for independent cafes. Multi-tenant. The full
-specification, with numbered acceptance criteria, is in `docs/SPEC.md`. Read
-it before changing anything.
+Order-ahead and pickup for independent cafes. Multi-tenant. What the system
+must do is in `specs/`: start at `specs/README.md`, then read the spec for the
+feature you are touching and `specs/api-contract.md`.
 
 Status: milestones 1 to 6 are done (see the README status table). Infrastructure is in `infra/`, the pipeline in
 `.github/workflows/ci-cd.yml`.
@@ -14,10 +14,12 @@ api/                 ASP.NET Core Web API, EF Core, SignalR hub, outbox dispatch
 tests/Api.Tests/     xUnit tests, WebApplicationFactory, Testcontainers (PostgreSQL)
 web/                 React + TypeScript (strict) + Vite
 web/e2e/             Playwright end-to-end and accessibility tests
-docs/SPEC.md         acceptance criteria (the source of truth)
+specs/               one spec per feature with numbered acceptance criteria, plus the API contract
 docs/decisions/      one short note per design decision
+docs/reviews/        saved reviewer reports and what was done about each finding
 infra/               Bicep for Azure Container Apps + PostgreSQL, and the one-time deploy script
-.claude/agents/      backend-engineer, frontend-engineer
+.claude/rules/       rules by area; each loads for the paths it names
+.claude/agents/      two engineers who build, three reviewers who only read
 ```
 
 ## Commands (each one checked; keep this list true)
@@ -33,35 +35,44 @@ npm --prefix web run e2e                  # Playwright
 
 ## How work is done here
 
-1. Pick one acceptance criterion from `docs/SPEC.md`. Name it in the commit message, for example `AC-08`.
-2. Write the test named in the spec. Run it and show that it fails for the right reason.
-3. Change only what that criterion needs.
-4. Run the whole test suite, not just the new test.
-5. Review the diff in a fresh context before committing.
-
-One criterion per commit where practical. Small commits with the AC id make the history readable.
+1. **Spec first.** A new feature starts as a file in `specs/` copied from `specs/_template.md`. Behaviour that is in no spec is a question, not a change.
+2. **One criterion at a time.** Give an engineer agent one AC id. Name it in the commit message, for example `AC-08`.
+3. **Test first where practical.** Write the test the spec names and show it fails for the right reason, then change only what the criterion needs.
+4. **Run the whole suite**, not just the new test.
+5. **Review in a fresh context.** Run the reviewers that match the change (table below). Save the report in `docs/reviews/` and record what happened to each finding: fixed, accepted with a reason, or rejected with a reason.
+6. **Pull request to `main`.** The four CI checks must pass; the pipeline then deploys.
 
 ## Rules
 
-- **Tests are not negotiable.** Never weaken, skip or delete a test to make a change pass. If a test is wrong, say so and stop.
-- **Tenancy.** Every shop-scoped entity carries `ShopId` and a global query filter. Never call `IgnoreQueryFilters()` outside the two places the spec allows: tenant resolution by slug, and the outbox dispatcher. A request for another shop's data returns `404`.
-- **Money** is integer cents. No floating point for prices or totals.
-- **Time** is stored in UTC and converted with the shop's time zone. Never use the server's local time.
-- **The API contract** in `docs/SPEC.md` is shared by both engineers. Changing it means changing the spec in the same commit and telling the other side.
-- **Errors** are Problem Details with one of the codes listed in the spec.
-- **Secrets** never go in the repository. Add new variables to `.env.example` with a placeholder.
-- **Dependencies.** Ask before adding a package. Say what it is for and what the alternative was.
-- **Database changes** go through EF Core migrations, checked in. Never edit an applied migration.
+The rules live in `.claude/rules/` so each area loads only what applies to it:
+
+| File | Applies to | Covers |
+|---|---|---|
+| `general.md` | everything | tests, the spec, the contract, secrets, dependencies, reporting |
+| `backend.md` | `api/` | tenancy, database invariants, money, time, errors, async, migrations, logging |
+| `frontend.md` | `web/` | strict TypeScript, the API client, idempotency, errors by code, accessibility |
+| `testing.md` | tests | real PostgreSQL, controlled time, genuine concurrency, tests that can fail |
+| `security.md` | code, infra, CI | cookies, staff identity, personal data, rate limiting, OIDC, secrets |
 
 ## Who does what
 
-- `backend-engineer` owns `api/` and `tests/Api.Tests/`.
-- `frontend-engineer` owns `web/`.
-- Neither edits the other's folder. When the contract does not match what one side needs, that agent stops and reports the mismatch instead of working around it.
-- The main session decides, updates the spec, and reviews both.
+| Agent | Does | Touches |
+|---|---|---|
+| `backend-engineer` | builds back-end criteria | `api/`, `tests/Api.Tests/` |
+| `frontend-engineer` | builds web criteria | `web/` |
+| `security-reviewer` | reviews auth, tenancy, data, infra, CI | read only |
+| `test-reviewer` | maps criteria to tests, finds weak tests | read only |
+| `architecture-reviewer` | checks design against the decisions | read only |
 
-## Definition of done for a milestone
+- The engineers never edit each other's folders. When the contract does not match what one side needs, that agent stops and reports the mismatch.
+- Reviewers never edit. The main session decides what to do with each finding.
+- Which reviewers to run: any change to `api/`, `web/src/`, `infra/` or `.github/` gets `security-reviewer`; any change to tests or a new criterion gets `test-reviewer`; a new feature, a new dependency or a change to how data is stored gets `architecture-reviewer`.
 
-All its acceptance criteria have their named tests passing in CI, the README
-status table is updated, and any design decision made on the way has a note
-in `docs/decisions/`.
+## Definition of done
+
+For a criterion: its named test passes in CI and the matching reviewers have
+no open High finding.
+
+For a milestone: all its criteria are done, the README status table is
+updated, and any design decision made on the way has a note in
+`docs/decisions/`.
