@@ -4,11 +4,13 @@ using CafePreorder.Api.Data;
 using CafePreorder.Api.Features;
 using CafePreorder.Api.Infrastructure;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
 var config = builder.Configuration;
@@ -20,9 +22,21 @@ builder.Services.AddProblemDetails(o => o.CustomizeProblemDetails = Problems.Cus
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<TenantContext>();
-builder.Services.AddDbContext<AppDbContext>(o =>
-    o.UseNpgsql(config.GetConnectionString("Default")
-                ?? throw new InvalidOperationException("ConnectionStrings:Default is not set.")));
+// Each replica gets a bounded share of the server's connections. Orders for one hot slot queue on its row and
+// each holds a connection while it waits, so an unbounded pool (Npgsql's default is 100) can exhaust a small
+// server (B1ms allows about 50). A Maximum Pool Size in the connection string itself wins.
+var connection = new NpgsqlConnectionStringBuilder(config.GetConnectionString("Default")
+                                                   ?? throw new InvalidOperationException("ConnectionStrings:Default is not set."));
+if (!(config.GetConnectionString("Default") ?? "").Contains("Maximum Pool Size", StringComparison.OrdinalIgnoreCase))
+    connection.MaxPoolSize = config.GetValue("Database:MaxPoolSize", 20);
+builder.Services.AddDbContext<AppDbContext>(o => o.UseNpgsql(connection.ConnectionString));
+
+// Staff cookies are encrypted with this key ring. Kept in PostgreSQL so it survives restarts, scale-to-zero and
+// new revisions, and is shared by every replica; the default keeps it inside the container, which signed every
+// tablet out after each cold start (architecture review M-1).
+builder.Services.AddDataProtection()
+    .SetApplicationName("cafe-preorder")
+    .PersistKeysToDbContext<AppDbContext>();
 builder.Services.AddScoped<SlotService>();
 builder.Services.AddScoped<OrderService>();
 builder.Services.AddScoped<StaffOrderService>();

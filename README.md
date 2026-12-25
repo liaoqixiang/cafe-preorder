@@ -35,8 +35,9 @@ The design reasoning for each is in [`docs/decisions/`](docs/decisions).
 | 4. Staff workflow, live board, outbox | Done: AC-13 to AC-18 |
 | 5. Web app | Done: AC-19 to AC-23 |
 | 6. Deployed to Azure | Done: Container Apps + PostgreSQL, deployed by CI on every push to main |
+| First review run | Done: AC-29 to AC-31 added; reports and triage in [`docs/reviews/`](docs/reviews) |
 
-Tests: 20 API integration tests against real PostgreSQL (Testcontainers), 33 web
+Tests: 23 API integration tests against real PostgreSQL (Testcontainers), 33 web
 unit tests (Vitest), 8 end-to-end tests (Playwright, against the real stack in
 Docker Compose, including an axe accessibility check and a 360 px phone viewport).
 
@@ -46,7 +47,8 @@ Docker Compose, including an axe accessibility check and a 360 px phone viewport
 Browser ──► web (nginx, React build) ──► api (ASP.NET Core, internal only) ──► PostgreSQL
              /api, /hubs proxied            Minimal APIs, EF Core,               Flexible Server
              same origin, so the            SignalR hub, outbox worker
-             staff cookie is SameSite=Strict
+             staff cookie is SameSite=Strict, Secure,
+             and cross-origin requests are refused
 ```
 
 | Layer | Choice |
@@ -109,6 +111,12 @@ setup (resource group, Bicep deployment, OIDC app registration, GitHub variables
 - **Database network:** PostgreSQL accepts connections from Azure services over TLS. Production would use VNet
   integration and a private endpoint.
 - **Migrations run at API start-up**, which is fine with one replica. With more, run them as a pipeline step.
+- **Rate limits** are counted in memory per replica and keyed by client address. With more replicas they need a
+  shared counter, and a cafe's guest Wi-Fi shares one address, so the key should become shop plus address.
+- **Services return HTTP results** (`IResult`) rather than domain results. Mapping to Problem Details belongs in
+  the endpoints; this is the next refactor (architecture review M-4).
+- **End-to-end tests need a slot in the next 16 minutes** of real Auckland time, so they cannot run between about
+  23:39 and midnight.
 - **Notifications** go to a logged stub, by design (no real SMS in scope).
 
 ## How the work was organised
@@ -116,7 +124,7 @@ setup (resource group, Bicep deployment, OIDC app registration, GitHub variables
 This was built with AI-assisted development, set up so that the AI works inside
 rules and every claim is checked.
 
-- **Specs** in [`specs/`](specs): one file per feature, 28 numbered acceptance criteria, each naming the test that
+- **Specs** in [`specs/`](specs): one file per feature, 31 numbered acceptance criteria, each naming the test that
   proves it, and a shared [API contract](specs/api-contract.md).
 - **Rules** in [`.claude/rules/`](.claude/rules): back end, front end, testing and security, each loaded only for
   the paths it applies to. [`CLAUDE.md`](CLAUDE.md) holds the overview and the working loop.
@@ -124,3 +132,8 @@ rules and every claim is checked.
   the codebase and meet at the contract, and three read-only reviewers (security, tests, architecture).
 - **Verification**: key tests were checked by deliberately breaking the code they guard (for example removing the
   `Booked < Capacity` condition) and confirming the test fails.
+- **Reviews**: the three reviewers' first run, on 25 Dec 2026, is saved in [`docs/reviews/`](docs/reviews) with a
+  triage that records a decision for every finding. It found one High security issue (cross-origin access to the
+  live board on a shared hosting domain), weak tests for two criteria, and staff being signed out on every cold
+  start. Fixing those turned up a bug none of the reviews had caught: nginx was not forwarding the client address
+  or protocol to the API.

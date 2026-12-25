@@ -36,6 +36,8 @@ For each finding:
 - What is wrong, and how it would be exploited or fail
 - The fix you recommend
 
-Check each finding against the code before you report it. If you are unsure,
+Check each finding against the code before you report it. For configuration (nginx, Bicep,
+workflows), read every block that applies, not only the top level: nginx, for one, drops inherited
+`proxy_set_header` lines in any location that sets its own. If you are unsure,
 say what would confirm it. Finish with what you checked and found sound, so
 the reader knows the coverage, not only the problems.

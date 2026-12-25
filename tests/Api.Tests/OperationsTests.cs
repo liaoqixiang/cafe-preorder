@@ -74,6 +74,28 @@ public sealed class OperationsTests(ApiFixture fixture) : ApiTest(fixture)
         Assert.Equal("caller-chosen-id-123", (await echoed.ProblemAsync()).GetProperty("correlationId").GetString());
     }
 
+    // AC-31
+    [Fact]
+    public async Task StaffSession_SurvivesRestartAndReplicas()
+    {
+        var shop = await Factory.CreateShopAsync();
+        var login = await Factory.CreateClient().PostAsJsonAsync("/api/auth/login",
+            new { shopSlug = shop.Slug, email = shop.StaffEmail, password = Support.TestData.StaffPassword });
+        login.EnsureSuccessStatusCode();
+        var cookie = login.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+
+        // The key ring that encrypted the cookie is in the database, not in the process or its file system.
+        Assert.True(await Factory.WithDbAsync(db => Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions
+            .CountAsync(db.DataProtectionKeys)) > 0);
+
+        // A second API instance on the same database (a restart, a new revision, another replica) accepts it.
+        await using var other = new ApiFactory(Fixture.ConnectionString);
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me");
+        request.Headers.Add("Cookie", cookie);
+        var me = await other.CreateClient().SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, me.StatusCode);
+    }
+
     private Task<HttpResponseMessage> PostWithKey(string url, string rawJson)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, url)
