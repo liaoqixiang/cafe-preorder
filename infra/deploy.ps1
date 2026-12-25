@@ -75,9 +75,13 @@ if (-not $sp) { $sp = az ad sp create --id $appId --query id -o tsv }
 # repository with the same name cannot reuse this trust.
 $repoInfo = gh api "repos/$Repo" | ConvertFrom-Json
 $subjectRepo = "$($repoInfo.owner.login)@$($repoInfo.owner.id)/$($repoInfo.name)@$($repoInfo.id)"
+# Only the deploy job's environment is trusted. A credential for refs/heads/main would let any job in any
+# workflow on main get a token without going through the environment's rules.
 $existing = az ad app federated-credential list --id $appId --query '[].name' -o tsv
+foreach ($old in @('main', 'production', 'main-ids')) {
+    if ($existing -contains $old) { az ad app federated-credential delete --id $appId --federated-credential-id $old -o none }
+}
 foreach ($cred in @(
-        @{ name = 'main-ids'; subject = "repo:${subjectRepo}:ref:refs/heads/main" },
         @{ name = 'production-ids'; subject = "repo:${subjectRepo}:environment:production" })) {
     if ($existing -notcontains $cred.name) {
         $body = @{ name = $cred.name; issuer = 'https://token.actions.githubusercontent.com'; subject = $cred.subject;
@@ -89,16 +93,30 @@ foreach ($cred in @(
     }
 }
 
-# Contributor on this resource group only: enough to push images and update the two container apps.
+# Least privilege: Container Apps Contributor on the two apps and AcrPush on the registry. Nothing else in the
+# resource group (database, secrets of other resources, networking) is reachable with the pipeline's token.
 $scope = "/subscriptions/$subscription/resourceGroups/$ResourceGroup"
-$assigned = az role assignment list --assignee $sp --scope $scope --query "[?roleDefinitionName=='Contributor'] | length(@)" -o tsv
-if ($assigned -eq '0') {
-    az role assignment create --assignee-object-id $sp --assignee-principal-type ServicePrincipal --role Contributor --scope $scope -o none
+$broad = az role assignment list --assignee $sp --scope $scope --query "[?roleDefinitionName=='Contributor'].id" -o tsv
+foreach ($id in $broad) { az role assignment delete --ids $id -o none }
+foreach ($app in @($outputs.apiAppName.value, $outputs.webAppName.value)) {
+    $appScope = az containerapp show -g $ResourceGroup -n $app --query id -o tsv
+    $has = az role assignment list --assignee $sp --scope $appScope --query "[?roleDefinitionName=='Container Apps Contributor'] | length(@)" -o tsv
+    if ($has -eq '0') {
+        az role assignment create --assignee-object-id $sp --assignee-principal-type ServicePrincipal --role 'Container Apps Contributor' --scope $appScope -o none
+    }
 }
 $acrId = az acr show -n $outputs.registryName.value --query id -o tsv
 $push = az role assignment list --assignee $sp --scope $acrId --query "[?roleDefinitionName=='AcrPush'] | length(@)" -o tsv
 if ($push -eq '0') {
     az role assignment create --assignee-object-id $sp --assignee-principal-type ServicePrincipal --role AcrPush --scope $acrId -o none
+}
+
+# The production environment deploys from main only.
+$policy = @{ deployment_branch_policy = @{ protected_branches = $false; custom_branch_policies = $true } } | ConvertTo-Json -Compress
+$policy | gh api -X PUT "repos/$Repo/environments/production" --input - | Out-Null
+$branches = gh api "repos/$Repo/environments/production/deployment-branch-policies" --jq '.branch_policies[].name'
+if ($branches -notcontains 'main') {
+    gh api -X POST "repos/$Repo/environments/production/deployment-branch-policies" -f name=main -f type=branch | Out-Null
 }
 
 Write-Host 'GitHub Actions variables (ids only; nothing secret)'
