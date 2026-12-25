@@ -32,63 +32,57 @@ public sealed class StaffOrderService(AppDbContext db, TimeProvider clock, Board
         if (request.Status is not { } next || request.Version is not { } seenVersion)
             return Problems.Validation("status", "Send the new status and the version you last saw.");
 
-        // Join to an ambient transaction when one exists, so a caller (or a test) can roll the whole change back.
-        var ownTx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        // One transaction for the status change, the slot's capacity and the outbox message.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var order = await db.Orders.SingleOrDefaultAsync(o => o.Id == orderId, ct);
+        if (order is null) return Problems.NotFound("Order");
+        var slotStart = await db.PickupSlots.Where(s => s.Id == order.SlotId).Select(s => s.StartUtc).SingleAsync(ct);
+
+        if (order.Version != seenVersion)
+            return Stale(order, slotStart);
+        if (!Order.CanMove(order.Status, next))
+            return Problems.Create(409, ErrorCodes.InvalidTransition,
+                $"An order that is {order.Status} cannot be moved to {next}.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        order.MoveTo(next, now);
+
+        if (next == OrderStatus.Cancelled)
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "PickupSlots" SET "Booked" = "Booked" - 1
+                WHERE "Id" = {order.SlotId} AND "ShopId" = {order.ShopId} AND "Booked" > 0
+                """, ct);
+
+        if (next == OrderStatus.Ready)
+            db.OutboxMessages.Add(new OutboxMessage
+            {
+                Id = Guid.NewGuid(),
+                ShopId = order.ShopId,
+                Type = OrderReadyMessage,
+                Payload = JsonSerializer.Serialize(new { orderId = order.Id }),
+                CreatedUtc = now,
+            });
+
         try
         {
-            var order = await db.Orders.SingleOrDefaultAsync(o => o.Id == orderId, ct);
-            if (order is null) return Problems.NotFound("Order");
-            var slotStart = await db.PickupSlots.Where(s => s.Id == order.SlotId).Select(s => s.StartUtc).SingleAsync(ct);
-
-            if (order.Version != seenVersion)
-                return Stale(order, slotStart);
-            if (!Order.CanMove(order.Status, next))
-                return Problems.Create(409, ErrorCodes.InvalidTransition,
-                    $"An order that is {order.Status} cannot be moved to {next}.");
-
-            var now = clock.GetUtcNow().UtcDateTime;
-            order.MoveTo(next, now);
-
-            if (next == OrderStatus.Cancelled)
-                await db.Database.ExecuteSqlInterpolatedAsync($"""
-                    UPDATE "PickupSlots" SET "Booked" = "Booked" - 1
-                    WHERE "Id" = {order.SlotId} AND "ShopId" = {order.ShopId} AND "Booked" > 0
-                    """, ct);
-
-            if (next == OrderStatus.Ready)
-                db.OutboxMessages.Add(new OutboxMessage
-                {
-                    Id = Guid.NewGuid(),
-                    ShopId = order.ShopId,
-                    Type = OrderReadyMessage,
-                    Payload = JsonSerializer.Serialize(new { orderId = order.Id }),
-                    CreatedUtc = now,
-                });
-
-            try
-            {
-                // Version is a concurrency token: the UPDATE includes WHERE "Version" = <the value we read>.
-                // If another request changed the order between our read and this write, no row matches.
-                await db.SaveChangesAsync(ct);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                if (ownTx is not null) await ownTx.RollbackAsync(ct);
-                db.ChangeTracker.Clear();
-                var fresh = await db.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, ct);
-                return Stale(fresh, slotStart);
-            }
-
-            if (ownTx is not null) await ownTx.CommitAsync(ct);
-
-            var dto = OrderService.ToStaffDto(order, slotStart);
-            if (ownTx is not null) await board.OrderChangedAsync(order.ShopId, dto);
-            return Results.Ok(dto);
+            // Version is a concurrency token: the UPDATE includes WHERE "Version" = <the value we read>.
+            // If another request changed the order between our read and this write, no row matches.
+            await db.SaveChangesAsync(ct);
         }
-        finally
+        catch (DbUpdateConcurrencyException)
         {
-            if (ownTx is not null) await ownTx.DisposeAsync();
+            await tx.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
+            var fresh = await db.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, ct);
+            return Stale(fresh, slotStart);
         }
+
+        await tx.CommitAsync(ct);
+
+        var dto = OrderService.ToStaffDto(order, slotStart);
+        await board.OrderChangedAsync(order.ShopId, dto);
+        return Results.Ok(dto);
     }
 
     private static IResult Stale(Order current, DateTime slotStart) =>

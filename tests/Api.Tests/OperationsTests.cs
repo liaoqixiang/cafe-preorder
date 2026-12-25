@@ -29,27 +29,32 @@ public sealed class OperationsTests(ApiFixture fixture) : ApiTest(fixture)
         var staff = await Factory.StaffClientAsync(shop);
         var slot = await Client.FirstSlotAsync(shop);
 
-        var failures = new List<HttpResponseMessage>
+        // Each failure with the status and code the contract gives it.
+        var expected = new List<(HttpResponseMessage Response, int Status, string Code)>
         {
-            await Client.GetAsync("/api/shops/no-such-shop/menu"),                                       // 404
-            await Client.GetAsync("/api/nothing-here"),                                                  // 404, unmatched route
-            await Client.DeleteAsync($"/api/shops/{shop.Slug}/menu"),                                    // 405
-            await Client.GetAsync("/api/staff/orders"),                                                  // 401
-            await Client.PostAsJsonAsync("/api/auth/login", new { shopSlug = shop.Slug, email = "x", password = "y" }), // 401
-            await Client.PlaceOrderAsync(shop, new { slotId = slot.Id, lines = Array.Empty<object>() }), // 422
-            await Client.PostAsync($"/api/shops/{shop.Slug}/orders",
-                new StringContent("{not json", System.Text.Encoding.UTF8, "application/json")),          // 400, no key
-            await PostWithKey($"/api/shops/{shop.Slug}/orders", "{not json"),                            // 400, bad JSON
-            await staff.PostAsJsonAsync($"/api/staff/orders/{Guid.NewGuid()}/status", new { status = "Ready", version = 1 }), // 404
+            (await Client.GetAsync("/api/shops/no-such-shop/menu"), 404, ErrorCodes.NotFound),
+            (await Client.GetAsync("/api/nothing-here"), 404, ErrorCodes.NotFound),                     // unmatched route
+            (await Client.DeleteAsync($"/api/shops/{shop.Slug}/menu"), 405, ErrorCodes.MethodNotAllowed),
+            (await Client.GetAsync("/api/staff/orders"), 401, ErrorCodes.Unauthorized),
+            (await Client.PostAsJsonAsync("/api/auth/login", new { shopSlug = shop.Slug, email = "x", password = "y" }),
+                401, ErrorCodes.InvalidCredentials),
+            (await Client.PlaceOrderAsync(shop, new { slotId = slot.Id, lines = Array.Empty<object>() }), 422, ErrorCodes.ValidationFailed),
+            (await Client.PostAsync($"/api/shops/{shop.Slug}/orders",
+                new StringContent("{not json", System.Text.Encoding.UTF8, "application/json")), 400, ErrorCodes.ValidationFailed), // no key
+            (await PostWithKey($"/api/shops/{shop.Slug}/orders", "{not json"), 400, ErrorCodes.ValidationFailed),             // bad JSON
+            (await staff.PostAsJsonAsync($"/api/staff/orders/{Guid.NewGuid()}/status", new { status = "Ready", version = 1 }),
+                404, ErrorCodes.NotFound),
         };
+        var failures = expected.Select(e => e.Response).ToList();
 
-        foreach (var response in failures)
+        foreach (var (response, status, code) in expected)
         {
-            Assert.False(response.IsSuccessStatusCode);
+            await response.AssertProblemAsync(status, code);
             var problem = await response.ProblemAsync();
-            var code = problem.GetProperty("code").GetString();
-            Assert.Contains(code!, ErrorCodes.All);
-            Assert.Equal((int)response.StatusCode, problem.GetProperty("status").GetInt32());
+            Assert.Equal(status, problem.GetProperty("status").GetInt32());
+            Assert.False(string.IsNullOrWhiteSpace(problem.GetProperty("title").GetString()));
+            Assert.Equal(Assert.Single(response.Headers.GetValues(CorrelationIdMiddleware.Header)),
+                problem.GetProperty("correlationId").GetString());
             Assert.False(problem.TryGetProperty("exception", out _));
         }
 

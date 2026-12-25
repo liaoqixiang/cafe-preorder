@@ -111,8 +111,11 @@ public sealed class MenuAndSlotTests(ApiFixture fixture) : ApiTest(fixture)
         slots = await Client.GetSlotsAsync(shop);
         Assert.Equal(2, slots[0].Remaining);
 
-        // An order for a slot inside the lead time is refused.
-        Factory.Clock.SetAuckland(new DateTime(2027, 3, 11, 8, 25, 0));
+        // Placing an order uses the same boundary: exactly 10 minutes before 08:30 is allowed, one second later is not.
+        Factory.Clock.SetAuckland(new DateTime(2027, 3, 11, 8, 20, 0));
+        Assert.Equal(System.Net.HttpStatusCode.Created,
+            (await Client.PlaceOrderAsync(shop, TestData.OrderBody(slots[0].Id, (shop.Item("Scone"), 1)))).StatusCode);
+        Factory.Clock.SetAuckland(new DateTime(2027, 3, 11, 8, 20, 1));
         var late = await Client.PlaceOrderAsync(shop, TestData.OrderBody(slots[0].Id, (shop.Item("Scone"), 1)));
         await late.AssertProblemAsync(409, "slot_closed");
     }
