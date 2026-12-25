@@ -29,11 +29,11 @@ public sealed class OrderingTests(ApiFixture fixture) : ApiTest(fixture)
         await (await Client.PlaceOrderAsync(shop, new { slotId = slot, customerFirstName = "", customerPhone = "x",
             lines = new[] { new { menuItemId = flat.Id, quantity = 1 } } })).AssertProblemAsync(422, "validation_failed");
 
-        // At most 30 lines; 31 is refused before any item is looked up.
+        // At most 30 lines. The count is checked first, so 31 lines are refused for their number, not their items.
         var tooMany = await Client.PlaceOrderAsync(shop, new
         {
             slotId = slot, customerFirstName = "Mere", customerPhone = "021 555 0101",
-            lines = Enumerable.Range(0, 31).Select(_ => new { menuItemId = Guid.NewGuid(), quantity = 1 }),
+            lines = Enumerable.Range(0, 31).Select(_ => new { menuItemId = flat.Id, quantity = 1 }),
         });
         await tooMany.AssertProblemAsync(422, "validation_failed");
         Assert.True((await tooMany.ProblemAsync()).GetProperty("errors").TryGetProperty("lines", out _));
