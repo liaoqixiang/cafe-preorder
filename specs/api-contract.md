@@ -28,7 +28,8 @@ Domain: `slot_full`, `slot_closed`, `item_unavailable`, `validation_failed`,
 
 Framework level: `unauthorized` (401, not signed in), `invalid_credentials`
 (401, wrong shop, email or password), `method_not_allowed` (405),
-`internal_error` (500, no detail leaks).
+`internal_error` (500, no detail leaks), `cross_origin` (403, a browser request from another
+origin to the board hub or a state-changing endpoint).
 
 ## Contract notes
 

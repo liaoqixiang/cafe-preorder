@@ -30,6 +30,7 @@ at least once without being sent twice.
 | [Notifications](notifications.md) | AC-17, AC-18 | `tests/Api.Tests/StaffTests.cs` |
 | [Web](web.md) | AC-19 to AC-23 | `web/e2e/` |
 | [Operations](operations.md) | AC-24 to AC-28 | `tests/Api.Tests/OperationsTests.cs`, CI |
+| [Request protection](request-protection.md) | AC-29, AC-30 | `tests/Api.Tests/ProtectionTests.cs` |
 | [API contract](api-contract.md) | | shared by every spec |
 
 ## Stack

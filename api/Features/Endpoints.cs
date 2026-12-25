@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Claims;
 using CafePreorder.Api.Data;
+using CafePreorder.Api.Domain;
 using CafePreorder.Api.Infrastructure;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -18,6 +19,7 @@ public sealed record StaffMeDto(string DisplayName, string Email, ShopDto Shop);
 public static class Endpoints
 {
     public const string OrdersRateLimit = "orders";
+    public const string LoginRateLimit = "login";
     public const string IdempotencyHeader = "Idempotency-Key";
 
     public static void MapApi(this WebApplication app)
@@ -73,11 +75,16 @@ public static class Endpoints
         {
             var invalid = Problems.Create(401, ErrorCodes.InvalidCredentials, "The shop, email or password is not right.");
             var shop = await db.Shops.AsNoTracking().SingleOrDefaultAsync(s => s.Slug == (request.ShopSlug ?? ""), ct);
-            if (shop is null) return invalid;
-            tenant.Set(shop.Id);
-            var email = (request.Email ?? "").Trim().ToLowerInvariant();
-            var user = await db.StaffUsers.AsNoTracking().SingleOrDefaultAsync(u => u.Email == email, ct);
-            if (user is null || !PasswordHashing.Verify(request.Password ?? "", user.PasswordHash)) return invalid;
+            StaffUser? user = null;
+            if (shop is not null)
+            {
+                tenant.Set(shop.Id);
+                var email = (request.Email ?? "").Trim().ToLowerInvariant();
+                user = await db.StaffUsers.AsNoTracking().SingleOrDefaultAsync(u => u.Email == email, ct);
+            }
+            // Always pay for one hash check, so an unknown shop or email answers as slowly as a wrong password.
+            var passwordOk = PasswordHashing.Verify(request.Password ?? "", user?.PasswordHash ?? PasswordHashing.Dummy);
+            if (shop is null || user is null || !passwordOk) return invalid;
 
             var identity = new ClaimsIdentity(
             [
@@ -88,7 +95,7 @@ public static class Endpoints
             ], CookieAuthenticationDefaults.AuthenticationScheme);
             await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
             return Results.Ok(new StaffMeDto(user.DisplayName, user.Email, ToDto(shop)));
-        });
+        }).RequireRateLimiting(LoginRateLimit);
 
         auth.MapPost("/logout", async (HttpContext http) =>
         {

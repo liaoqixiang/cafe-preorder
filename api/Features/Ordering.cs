@@ -37,6 +37,7 @@ public sealed class OrderService(
     AppDbContext db, SlotService slots, TimeProvider clock, BoardNotifier board, ILogger<OrderService> logger)
 {
     public const int MaxQuantity = 20;
+    public const int MaxLines = 30;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
@@ -187,6 +188,8 @@ public sealed class OrderService(
             errors["customerPhone"] = ["Enter a phone number of 7 to 15 digits."];
         if (r.Lines is null || r.Lines.Count == 0)
             errors["lines"] = ["An order needs at least one item."];
+        else if (r.Lines.Count > MaxLines)
+            errors["lines"] = [$"An order can have at most {MaxLines} lines."];
         else
         {
             if (r.Lines.Any(l => l.Quantity is < 1 or > MaxQuantity))
